@@ -1,0 +1,30 @@
+name: Check
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  check:
+    runs-on: [self-hosted]
+    container:
+      image: registry.ankr.network/library/alpine-git-node-aws
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-check
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        working-directory: .
+        run: |
+          yarn install --immutable
+
+      - name: Lint
+        working-directory: .
+        run: |
+          yarn lint
+
+      - name: Build
+        working-directory: .
+        run: |
+          yarn build

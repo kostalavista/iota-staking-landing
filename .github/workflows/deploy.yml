@@ -1,0 +1,85 @@
+name: Deploy
+run-name: Deploy of ${{ github.ref_name }} to ${{github.event.inputs.domain}} with API ${{github.event.inputs.api}}
+
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        type: choice
+        description: Target
+        required: true
+        options:
+          - BS7 # https://bs-7-stage.dccn.ankr.com/
+          - BS8 # https://bs-8-stage.dccn.ankr.com/
+          - STAGE # https://stage.swirlstake.ankr.com/
+          - TESTNET # https://testnet.swirlstake.com/
+          - PROD # https://swirlstake.com/, https://di6togkp38f6i.cloudfront.net/
+      homepage:
+        type: choice
+        description: package.json homepage
+        required: true
+        options:
+          - /
+jobs:
+  deploy:
+    runs-on: [self-hosted]
+    container:
+      image: registry.ankr.network/library/alpine-git-node-aws
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-deploy
+      cancel-in-progress: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref || github.sha }}
+
+      - name: Prevent wrong version releasing
+        if: ${{ github.event.inputs.domain == 'PROD' && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "Production deployment is possible only from the main branch"
+          exit 1
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Set robots.txt
+        working-directory: .
+        env:
+          environment: ${{ github.event.inputs.environment }}
+        run: |
+          if [[ "$environment" == "PROD" ]]; then
+              cp robots.prod.txt public/robots.txt
+          else
+              cp robots.default.txt public/robots.txt
+          fi
+
+      - name: Build
+        working-directory: .
+        run: |
+          yarn build
+
+      - name: Set AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Copy files to the production website with the AWS CLI
+        working-directory: .
+        env:
+          DOMAIN: ${{ vars[format('{0}{1}', github.event.inputs.domain, '_DOMAIN')] }}
+          DISTRIBUTION_ID: ${{ vars[format('{0}{1}', github.event.inputs.domain, '_DISTRIBUTION_ID')] }}
+          HOMEPAGE: ${{github.event.inputs.homepage}}
+        run: |
+          aws s3 sync --delete ./out s3://$DOMAIN$HOMEPAGE --acl public-read --cache-control "public,max-age=600,s-maxage=3600" \
+              --exclude "app/*" \
+              --exclude "docs/*"
+          aws configure set preview.cloudfront true
+          echo "Invalidating CDN network"
+          INVALIDATION_ID=`aws cloudfront create-invalidation --distribution-id $DISTRIBUTION_ID --paths '/*' | jq -r '.Invalidation.Id'`
+          echo "Invalidation ID is $INVALIDATION_ID"
+          echo "CDN Invalidation request is sent."
